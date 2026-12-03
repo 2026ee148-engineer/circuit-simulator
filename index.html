@@ -92,6 +92,12 @@
         .tool-btn.active:hover {
             background: #3b7df0;
         }
+        
+        /* Red styling for the delete button */
+        .tool-btn.delete-btn.active {
+            background: #dc2626;
+            box-shadow: 0 0 0 1px #f87171, 0 4px 12px #dc262680;
+        }
 
         .value-panel {
             display: flex;
@@ -177,13 +183,6 @@
             box-shadow: 0 2px 0 #044e38, 0 8px 20px #05966960;
         }
 
-        .run-btn:disabled {
-            opacity: 0.5;
-            transform: translateY(4px);
-            box-shadow: 0 2px 0 #044e38;
-            pointer-events: none;
-        }
-
         .output-panel {
             background: #0b1420;
             border-radius: 24px;
@@ -223,9 +222,10 @@
         <button class="tool-btn" data-tool="resistor" id="toolResistor">⏛️ Resistor</button>
         <button class="tool-btn" data-tool="ground" id="toolGround">⏚ Ground</button>
         <button class="tool-btn active" data-tool="wire" id="toolWire">🔗 Wire</button>
+        <button class="tool-btn delete-btn" data-tool="delete" id="toolDelete">🗑️ Delete</button>
         <div class="value-panel">
-            <label>V (V) <input type="number" id="sourceValue" value="10" step="0.1"></label>
-            <label>R (Ω) <input type="number" id="resistorValue" value="100" step="1"></label>
+            <label>V (V) <input type="number" id="sourceValue" value="12" step="0.1"></label>
+            <label>R (Ω) <input type="number" id="resistorValue" value="1000" step="1"></label>
         </div>
     </div>
 
@@ -239,74 +239,28 @@
             <span class="placeholder">— results will appear here —</span>
         </div>
     </div>
-    <div class="hint">Click grid to place selected component · wire connects two pins · click Run to solve</div>
+    <div class="hint">Click grid to place selected component · Right-click anything to delete it</div>
 </div>
 
 <script>
     (function() {
         // ---------- CONFIG ----------
-        const COLS = 15;            // 15 columns
-        const ROWS = 9;            // 9 rows
-        const CELL_SIZE = 60;      // px per cell (canvas 900x540? we set 900x500 => rows*60=540? adjust)
-        // canvas width = COLS * CELL_SIZE = 15*60=900, height = ROWS*60=540 -> we set height 540? canvas currently 500; let's adjust to 540.
-        // better to set canvas size dynamically in js.
-        // we'll fix canvas size
+        const COLS = 15;            
+        const ROWS = 9;            
+        const CELL_SIZE = 60;      
+        
         const canvas = document.getElementById('circuitCanvas');
         canvas.width = COLS * CELL_SIZE;
         canvas.height = ROWS * CELL_SIZE;
 
         // ---------- STATE ----------
-        let components = [];          // { id, type, row, col, value, pins: [pin1Idx, pin2Idx] } for source/resistor; ground has no pins? ground has 1 pin
-        let wires = [];              // { id, from: {compId, pinIdx}, to: {compId, pinIdx} }
-        let selectedTool = 'wire';   // 'source', 'resistor', 'ground', 'wire'
+        let components = [];          
+        let wires = [];              
+        let selectedTool = 'wire';   
         let nextId = 1;
 
         // for wire drawing: first click selects a pin, second click connects
-        let pendingWirePin = null;    // { compId, pinIdx }
-
-        // ---------- PIN DEFINITIONS ----------
-        // Each component can have pins with local offset (in cell fractions)
-        // source: pin 0 at top (0, -0.5) ? but we want easy connection, we'll place pins at grid points.
-        // We represent component as occupying a cell (row, col). Pins are at specific offsets.
-        // For simplicity we'll define pin positions as { row, col } exact grid points (integers)
-        // but components occupy a cell. We'll use offsets: 
-        // source (voltage): two pins: top-left? Actually we can simplify: source is vertical, pin0 at (row, col) , pin1 at (row+1, col) ??? but that could overlap.
-        // Better: each component occupies one cell. Pins are at the center of the cell edges? But to keep wiring simple, we'll use exact grid intersection points.
-        // Alternative design: we place components on grid points (intersections). Let's place components at integer grid coordinates (row, col) and pins at same coordinate plus small offset? 
-        // For nodal analysis we need nodes (connection points). Let's treat every component pin as a connection point at a grid coordinate.
-        // We'll store components with row, col (the cell they occupy, but pins at grid points around it).
-        // For simplicity and clarity, let's define each component as a "device" with two pins at specific (row, col) offsets.
-        // Ground has one pin.
-        // To keep it visually simple, we'll draw components at cell centers, but pins are at the eight surrounding grid intersections? That's messy.
-        // Let's switch to a cleaner approach: components are placed on grid intersections (integer row, col) and have pins at adjacent grid points.
-        // Since canvas is divided into cells, we can have grid points at (row, col) for row 0..ROWS, col 0..COLS.
-        // We'll place components at grid intersections (row, col). Pins will be at offsets: 
-        //   source: pin0 at (row, col-0.5) ? No, must be integer.
-        // Use Manhattan style: pins at (row-1, col) and (row+1, col) for vertical, or (row, col-1) and (row, col+1) for horizontal.
-        // But then components occupy two cells? Let's just define pins as integer grid points relative to component's anchor.
-        // Let's store pins as absolute grid coordinates (row, col) and component anchor at its center.
-        // To avoid confusion, I'll define pins for each component type:
-        // - voltage source: pin0 = (row, col) [top], pin1 = (row+1, col) [bottom]? That means it spans two grid points.
-        // - resistor: pin0 = (row, col), pin1 = (row, col+1) [horizontal]? Or vertical? We'll make resistor vertical? 
-        // For series circuit example, we can place source vertical, resistor vertical, etc.
-        // Let's unify: ALL components are vertical (pins at (row, col) and (row+1, col)). Ground has pin at (row, col).
-        // This makes wiring easy: wires connect between any two pins (grid coordinates).
-        // But then components visually occupy a vertical segment. We'll draw accordingly.
-        // However, for a series circuit with two resistors, we need them in series: source between node A and ground, resistor between A and B, resistor between B and ground. 
-        // That works with vertical components if we arrange them.
-
-        // So: component object: { id, type, row, col, value, pins: [ {row, col}, {row, col} ] }  (ground has 1 pin)
-        // For source: pins = [ {row, col}, {row+1, col} ]
-        // For resistor: pins = [ {row, col}, {row+1, col} ]
-        // For ground: pins = [ {row, col} ]
-
-        // Wire: { id, from: {compId, pinIdx}, to: {compId, pinIdx} }
-        // Connection nodes are determined by connected pins (union-find or just merge)
-
-        // For simplicity, we treat each pin as a node. Wires short pins together.
-        // Also, ground pins are all connected to ground node (0V reference).
-
-        // We'll implement a union-find structure to merge nodes.
+        let pendingWirePin = null;    
 
         // ---------- HELPER: PIN POSITIONS ----------
         function getPinPosition(comp, pinIdx) {
@@ -377,10 +331,8 @@
                 const y = row * CELL_SIZE;
 
                 if (type === 'source') {
-                    // vertical source: top pin at (row, col), bottom pin at (row+1, col)
                     const topY = y;
                     const bottomY = (row + 1) * CELL_SIZE;
-                    // draw body
                     ctx.fillStyle = '#1e2f41';
                     ctx.beginPath();
                     ctx.roundRect(x - 18, (topY + bottomY) / 2 - 24, 36, 48, 8);
@@ -388,23 +340,19 @@
                     ctx.strokeStyle = '#5f7d9e';
                     ctx.lineWidth = 2;
                     ctx.stroke();
-                    // plus/minus signs
                     ctx.fillStyle = '#f0f6ff';
                     ctx.font = 'bold 18px monospace';
                     ctx.textAlign = 'center';
                     ctx.textBaseline = 'middle';
                     ctx.fillText('+', x, topY + 20);
                     ctx.fillText('−', x, bottomY - 20);
-                    // value
                     ctx.fillStyle = '#d1e0f0';
                     ctx.font = '12px monospace';
                     ctx.fillText(`${value}V`, x, (topY + bottomY) / 2 + 4);
                 } else if (type === 'resistor') {
-                    // vertical resistor
                     const topY = y;
                     const bottomY = (row + 1) * CELL_SIZE;
                     const midY = (topY + bottomY) / 2;
-                    // zigzag
                     ctx.beginPath();
                     ctx.moveTo(x, topY);
                     ctx.lineTo(x, midY - 18);
@@ -420,13 +368,11 @@
                     ctx.strokeStyle = '#b0c6dd';
                     ctx.lineWidth = 2.5;
                     ctx.stroke();
-                    // value
                     ctx.fillStyle = '#d1e0f0';
                     ctx.font = '12px monospace';
                     ctx.textAlign = 'center';
                     ctx.fillText(`${value}Ω`, x + 32, midY + 4);
                 } else if (type === 'ground') {
-                    // ground symbol at pin (row, col)
                     ctx.beginPath();
                     ctx.moveTo(x - 14, y + 8);
                     ctx.lineTo(x + 14, y + 8);
@@ -485,10 +431,8 @@
             const gridCol = Math.round(mouseX / CELL_SIZE);
             const gridRow = Math.round(mouseY / CELL_SIZE);
 
-            // clamp
             if (gridRow < 0 || gridRow > ROWS || gridCol < 0 || gridCol > COLS) return;
 
-            // check if clicked on an existing pin (within 15px)
             let clickedPin = null;
             for (let comp of components) {
                 for (let i = 0; i < comp.pins.length; i++) {
@@ -507,12 +451,9 @@
             if (selectedTool === 'wire') {
                 if (clickedPin) {
                     if (!pendingWirePin) {
-                        // first pin selected
                         pendingWirePin = clickedPin;
                     } else {
-                        // second pin: create wire if different
                         if (pendingWirePin.compId !== clickedPin.compId || pendingWirePin.pinIdx !== clickedPin.pinIdx) {
-                            // check duplicate
                             const exists = wires.some(w =>
                                 (w.from.compId === pendingWirePin.compId && w.from.pinIdx === pendingWirePin.pinIdx &&
                                  w.to.compId === clickedPin.compId && w.to.pinIdx === clickedPin.pinIdx) ||
@@ -530,17 +471,64 @@
                         pendingWirePin = null;
                     }
                 } else {
-                    pendingWirePin = null; // click elsewhere cancels
+                    pendingWirePin = null; 
+                }
+            } else if (selectedTool === 'delete') {
+                // Delete Component if clicked near its center/pins
+                let compDeleted = false;
+                for (let i = components.length - 1; i >= 0; i--) {
+                    const comp = components[i];
+                    // Check distance to pin 0
+                    const dist = Math.hypot(mouseX - comp.pins[0].col * CELL_SIZE, mouseY - comp.pins[0].row * CELL_SIZE);
+                    if (dist < 30) {
+                        const compId = comp.id;
+                        components.splice(i, 1);
+                        wires = wires.filter(w => w.from.compId !== compId && w.to.compId !== compId);
+                        compDeleted = true;
+                        break;
+                    }
+                }
+                if (!compDeleted) {
+                    // Delete wire if clicked near its line
+                    for (let i = wires.length - 1; i >= 0; i--) {
+                        const w = wires[i];
+                        const c1 = components.find(c => c.id === w.from.compId);
+                        const c2 = components.find(c => c.id === w.to.compId);
+                        if (!c1 || !c2) continue;
+                        const p1 = c1.pins[w.from.pinIdx];
+                        const p2 = c2.pins[w.to.pinIdx];
+                        if (!p1 || !p2) continue;
+                        
+                        const x1 = p1.col * CELL_SIZE, y1 = p1.row * CELL_SIZE;
+                        const x2 = p2.col * CELL_SIZE, y2 = p2.row * CELL_SIZE;
+                        
+                        const A = mouseX - x1;
+                        const B = mouseY - y1;
+                        const C = x2 - x1;
+                        const D = y2 - y1;
+                        const dot = A * C + B * D;
+                        const len_sq = C * C + D * D;
+                        let param = -1;
+                        if (len_sq != 0) param = dot / len_sq;
+                        
+                        let xx, yy;
+                        if (param < 0) { xx = x1; yy = y1; }
+                        else if (param > 1) { xx = x2; yy = y2; }
+                        else { xx = x1 + param * C; yy = y1 + param * D; }
+                        
+                        const dx = mouseX - xx;
+                        const dy = mouseY - yy;
+                        const distance = Math.sqrt(dx * dx + dy * dy);
+                        
+                        if (distance < 15) {
+                            wires.splice(i, 1);
+                            break;
+                        }
+                    }
                 }
             } else {
-                // placing a component
-                // check if cell is free (no component with same row, col) and also not overlapping pins? 
-                // For simplicity allow placing even if overlaps, but we'll avoid exact same anchor.
                 const occupied = components.some(c => c.row === gridRow && c.col === gridCol);
-                if (occupied) {
-                    alert('Cell already occupied by a component.');
-                    return;
-                }
+                if (occupied) return;
 
                 let newComp = {
                     id: nextId++,
@@ -552,13 +540,13 @@
                 };
 
                 if (selectedTool === 'source') {
-                    newComp.value = parseFloat(document.getElementById('sourceValue').value) || 10;
+                    newComp.value = parseFloat(document.getElementById('sourceValue').value) || 12;
                     newComp.pins = [
                         { row: gridRow, col: gridCol },
                         { row: gridRow + 1, col: gridCol }
                     ];
                 } else if (selectedTool === 'resistor') {
-                    newComp.value = parseFloat(document.getElementById('resistorValue').value) || 100;
+                    newComp.value = parseFloat(document.getElementById('resistorValue').value) || 1000;
                     newComp.pins = [
                         { row: gridRow, col: gridCol },
                         { row: gridRow + 1, col: gridCol }
@@ -568,9 +556,7 @@
                     newComp.pins = [{ row: gridRow, col: gridCol }];
                 }
 
-                // Check if pins would go out of bounds
                 if (newComp.pins.some(p => p.row < 0 || p.row > ROWS || p.col < 0 || p.col > COLS)) {
-                    alert('Component extends beyond grid.');
                     return;
                 }
 
@@ -578,6 +564,54 @@
             }
 
             draw();
+        });
+
+        // Right-Click to delete
+        canvas.addEventListener('contextmenu', (e) => {
+            e.preventDefault(); // Prevent browser menu
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            const mouseX = (e.clientX - rect.left) * scaleX;
+            const mouseY = (e.clientY - rect.top) * scaleY;
+
+            // Check components
+            for (let i = components.length - 1; i >= 0; i--) {
+                const comp = components[i];
+                const dist = Math.hypot(mouseX - comp.pins[0].col * CELL_SIZE, mouseY - comp.pins[0].row * CELL_SIZE);
+                if (dist < 30) {
+                    const compId = comp.id;
+                    components.splice(i, 1);
+                    wires = wires.filter(w => w.from.compId !== compId && w.to.compId !== compId);
+                    draw();
+                    return;
+                }
+            }
+            // Check wires
+            for (let i = wires.length - 1; i >= 0; i--) {
+                const w = wires[i];
+                const c1 = components.find(c => c.id === w.from.compId);
+                const c2 = components.find(c => c.id === w.to.compId);
+                if (!c1 || !c2) continue;
+                const p1 = c1.pins[w.from.pinIdx];
+                const p2 = c2.pins[w.to.pinIdx];
+                if (!p1 || !p2) continue;
+                const x1 = p1.col * CELL_SIZE, y1 = p1.row * CELL_SIZE;
+                const x2 = p2.col * CELL_SIZE, y2 = p2.row * CELL_SIZE;
+                const A = mouseX - x1, B = mouseY - y1, C = x2 - x1, D = y2 - y1;
+                const dot = A * C + B * D, len_sq = C * C + D * D;
+                let param = len_sq != 0 ? dot / len_sq : -1;
+                let xx, yy;
+                if (param < 0) { xx = x1; yy = y1; }
+                else if (param > 1) { xx = x2; yy = y2; }
+                else { xx = x1 + param * C; yy = y1 + param * D; }
+                const distance = Math.sqrt((mouseX - xx)**2 + (mouseY - yy)**2);
+                if (distance < 15) {
+                    wires.splice(i, 1);
+                    draw();
+                    return;
+                }
+            }
         });
 
         // ---------- TOOLBAR ----------
@@ -599,8 +633,6 @@
                 return;
             }
 
-            // Step 1: Build a list of all pins (each pin is a potential node)
-            // Each pin identified by compId + pinIdx
             const pinList = [];
             components.forEach(comp => {
                 comp.pins.forEach((pin, idx) => {
@@ -608,7 +640,6 @@
                 });
             });
 
-            // Step 2: Union-find to merge pins connected by wires or ground (ground pins all merge to a single ground node)
             const parent = {};
             function find(x) {
                 if (parent[x] === undefined) parent[x] = x;
@@ -620,13 +651,11 @@
                 if (ra !== rb) parent[rb] = ra;
             }
 
-            // Initialize each pin as its own set
             pinList.forEach(p => {
                 const key = `${p.compId}:${p.pinIdx}`;
                 parent[key] = key;
             });
 
-            // Merge ground pins together (all grounds are node 0)
             const groundPins = components.filter(c => c.type === 'ground').flatMap(c =>
                 c.pins.map((_, idx) => ({ compId: c.id, pinIdx: idx }))
             );
@@ -638,7 +667,6 @@
                 });
             }
 
-            // Merge pins connected by wires
             wires.forEach(wire => {
                 const key1 = `${wire.from.compId}:${wire.from.pinIdx}`;
                 const key2 = `${wire.to.compId}:${wire.to.pinIdx}`;
@@ -647,12 +675,10 @@
                 }
             });
 
-            // Step 3: Assign a unique node number to each set
-            const nodeMap = {}; // root key -> node index
-            const pinToNode = {}; // pin key -> node index
+            const nodeMap = {};
+            const pinToNode = {};
             let nodeCounter = 0;
 
-            // First, ground node is 0
             let groundNodeIndex = null;
             if (groundPins.length > 0) {
                 const firstGroundKey = `${groundPins[0].compId}:${groundPins[0].pinIdx}`;
@@ -665,12 +691,10 @@
                 }
             }
 
-            // Map all pins
             pinList.forEach(p => {
                 const key = `${p.compId}:${p.pinIdx}`;
                 const root = find(key);
                 if (!(root in nodeMap)) {
-                    // if this root is the ground root, it's already in nodeMap
                     if (groundNodeIndex !== null && root === find(`${groundPins[0].compId}:${groundPins[0].pinIdx}`)) {
                         // already assigned
                     } else {
@@ -680,35 +704,28 @@
                 pinToNode[key] = nodeMap[root];
             });
 
-            const numNodes = nodeCounter; // includes ground node as 0
+            const numNodes = nodeCounter;
             if (numNodes === 0) {
                 outputPanel.innerHTML = '<span class="placeholder">No nodes found.</span>';
                 return;
             }
 
-            // Step 4: Build MNA (Modified Nodal Analysis) system
-            // For each voltage source, we introduce a current variable.
-            // We'll construct matrix G (conductance) and vector I (current sources).
-            // Size = numNodes + numVS (voltage sources)
             const vsList = components.filter(c => c.type === 'source');
             const numVS = vsList.length;
             const size = numNodes + numVS;
 
-            // Initialize matrix A (size x size) and vector b (size)
             const A = Array(size).fill().map(() => Array(size).fill(0));
             const b = Array(size).fill(0);
 
-            // Helper to get node index for a pin
             function nodeOf(compId, pinIdx) {
                 const key = `${compId}:${pinIdx}`;
                 return pinToNode[key];
             }
 
-            // Process resistors
             components.filter(c => c.type === 'resistor').forEach(res => {
                 const n1 = nodeOf(res.id, 0);
                 const n2 = nodeOf(res.id, 1);
-                const g = 1 / Math.max(res.value, 0.001); // avoid divide by zero
+                const g = 1 / Math.max(res.value, 0.001);
                 if (n1 !== undefined && n2 !== undefined) {
                     if (n1 !== n2) {
                         A[n1][n1] += g;
@@ -719,53 +736,34 @@
                 }
             });
 
-            // Process voltage sources: add extra row/col
             vsList.forEach((vs, idx) => {
-                const vsNodeIdx = numNodes + idx; // extra variable index for current
-                const nPos = nodeOf(vs.id, 0); // positive terminal
-                const nNeg = nodeOf(vs.id, 1); // negative terminal
-                // Add current variable contributions to KCL: +1 at nPos, -1 at nNeg
+                const vsNodeIdx = numNodes + idx;
+                const nPos = nodeOf(vs.id, 0);
+                const nNeg = nodeOf(vs.id, 1);
                 if (nPos !== undefined) A[nPos][vsNodeIdx] += 1;
                 if (nNeg !== undefined) A[nNeg][vsNodeIdx] -= 1;
-                // Add voltage equation: V(nPos) - V(nNeg) = value
                 if (nPos !== undefined) A[vsNodeIdx][nPos] += 1;
                 if (nNeg !== undefined) A[vsNodeIdx][nNeg] -= 1;
                 b[vsNodeIdx] = vs.value;
             });
 
-            // Ground node: we need to fix one node as reference (0V). We choose the ground node if exists, else node 0.
             let groundNode = groundNodeIndex !== null ? groundNodeIndex : 0;
-            // To avoid singularity, we set the row/col of ground node to identity and b=0? 
-            // Standard MNA: we can eliminate the ground node by removing its row/col, but simpler: 
-            // add a constraint V(ground)=0 by modifying matrix.
-            // We'll replace the row for ground node with identity and set b=0.
-            // But careful: other equations still reference ground node. That's fine as long as ground voltage is 0.
-            // We'll set the ground node row to [0...0, 1, 0...0] and b=0.
             if (groundNode < numNodes) {
-                // zero out row
                 for (let j = 0; j < size; j++) A[groundNode][j] = 0;
                 A[groundNode][groundNode] = 1;
                 b[groundNode] = 0;
             }
 
-            // Solve linear system A * x = b
             function solveLinearSystem(A, b) {
                 const n = A.length;
-                // augmented matrix
                 const M = A.map((row, i) => [...row, b[i]]);
-
                 for (let i = 0; i < n; i++) {
-                    // pivot
                     let maxRow = i;
                     for (let k = i + 1; k < n; k++) {
                         if (Math.abs(M[k][i]) > Math.abs(M[maxRow][i])) maxRow = k;
                     }
-                    if (Math.abs(M[maxRow][i]) < 1e-12) {
-                        // singular or near-singular
-                        continue; // or handle
-                    }
+                    if (Math.abs(M[maxRow][i]) < 1e-12) continue;
                     [M[i], M[maxRow]] = [M[maxRow], M[i]];
-
                     for (let k = i + 1; k < n; k++) {
                         const factor = M[k][i] / M[i][i];
                         for (let j = i; j <= n; j++) {
@@ -773,7 +771,6 @@
                         }
                     }
                 }
-
                 const x = Array(n).fill(0);
                 for (let i = n - 1; i >= 0; i--) {
                     if (Math.abs(M[i][i]) < 1e-12) continue;
@@ -794,14 +791,8 @@
                 return;
             }
 
-            // Step 5: Extract node voltages and branch currents
             const nodeVoltages = solution.slice(0, numNodes);
-
-            // Build output string
-            let output = '';
-
-            // Node voltages
-            output += '── Node voltages ──\n';
+            let output = '── Node voltages ──\n';
             for (let i = 0; i < numNodes; i++) {
                 const voltage = nodeVoltages[i] || 0;
                 let label = `Node ${i}`;
@@ -809,9 +800,7 @@
                 output += `${label}: ${voltage.toFixed(4)} V\n`;
             }
 
-            // Branch currents (for resistors and sources)
             output += '\n── Branch currents ──\n';
-            // Resistors: I = (V1 - V2) / R
             components.filter(c => c.type === 'resistor').forEach(res => {
                 const n1 = nodeOf(res.id, 0);
                 const n2 = nodeOf(res.id, 1);
@@ -822,7 +811,6 @@
                     output += `R${res.id} (${res.value}Ω): ${current.toFixed(6)} A  (${v1.toFixed(3)}V → ${v2.toFixed(3)}V)\n`;
                 }
             });
-            // Voltage sources: current is the extra variable
             vsList.forEach((vs, idx) => {
                 const currentVar = solution[numNodes + idx];
                 if (currentVar !== undefined) {
@@ -835,141 +823,9 @@
 
         document.getElementById('runBtn').addEventListener('click', runNodalAnalysis);
 
-        // ---------- INIT: place a simple series circuit example ----------
-        function initExample() {
-            // clear
-            components = [];
-            wires = [];
-            nextId = 1;
-
-            // Voltage source: row 1, col 2 (top pin at 1,2; bottom at 2,2)
-            components.push({
-                id: nextId++,
-                type: 'source',
-                row: 1, col: 2,
-                value: 10,
-                pins: [{ row: 1, col: 2 }, { row: 2, col: 2 }]
-            });
-            // Resistor 1: row 3, col 2 (top at 3,2; bottom at 4,2) -> connect to source bottom
-            components.push({
-                id: nextId++,
-                type: 'resistor',
-                row: 3, col: 2,
-                value: 100,
-                pins: [{ row: 3, col: 2 }, { row: 4, col: 2 }]
-            });
-            // Resistor 2: row 4, col 4 (top at 4,4; bottom at 5,4)
-            components.push({
-                id: nextId++,
-                type: 'resistor',
-                row: 4, col: 4,
-                value: 200,
-                pins: [{ row: 4, col: 4 }, { row: 5, col: 4 }]
-            });
-            // Ground at row 5, col 2 (below resistor 1)
-            components.push({
-                id: nextId++,
-                type: 'ground',
-                row: 5, col: 2,
-                value: 0,
-                pins: [{ row: 5, col: 2 }]
-            });
-            // Ground at row 5, col 4 (below resistor 2) 
-            components.push({
-                id: nextId++,
-                type: 'ground',
-                row: 5, col: 4,
-                value: 0,
-                pins: [{ row: 5, col: 4 }]
-            });
-
-            // Wires:
-            // source bottom (2,2) to resistor1 top (3,2)
-            wires.push({ id: nextId++, from: { compId: 1, pinIdx: 1 }, to: { compId: 2, pinIdx: 0 } });
-            // resistor1 bottom (4,2) to ground (5,2)
-            wires.push({ id: nextId++, from: { compId: 2, pinIdx: 1 }, to: { compId: 4, pinIdx: 0 } });
-            // resistor1 bottom (4,2) to resistor2 top (4,4) -> actually need a wire from (4,2) to (4,4) but they are not same pin? We'll connect via wire from resistor1 bottom to resistor2 top? But resistor2 top is at (4,4). Connect using wire: resistor1 bottom pin to resistor2 top pin.
-            wires.push({ id: nextId++, from: { compId: 2, pinIdx: 1 }, to: { compId: 3, pinIdx: 0 } });
-            // resistor2 bottom (5,4) to ground (5,4) already same pin? Actually ground at (5,4) is same coordinate as resistor2 bottom. So we can merge by wire? They are different pins: resistor2 pin1 (5,4) and ground pin0 (5,4). They are at same coordinate; we can add a wire.
-            wires.push({ id: nextId++, from: { compId: 3, pinIdx: 1 }, to: { compId: 5, pinIdx: 0 } });
-            // Also source top (1,2) should connect to something? In series circuit, source top should connect to resistor2? Actually our series circuit: source between node A and ground, resistor1 between A and B, resistor2 between B and ground. So source top is A, bottom is ground. So we need source bottom connected to ground. Let's adjust: source bottom (2,2) connect to ground (5,2) maybe via wire? But we already have resistor1 from (3,2) to (4,2) and ground at (5,2). We need source bottom to connect to resistor1 top? That's not series. Let's rethink.
-
-            // Let's redesign example for correctness:
-            // Node A: top of source, top of R1
-            // Node B: bottom of R1, top of R2
-            // Ground: bottom of source, bottom of R2.
-            // Place source vertical between (1,2) [A] and (3,2) [ground]? but source pins are (row, col) and (row+1, col). So source at (1,2) has pins (1,2) and (2,2). We want top pin at A, bottom pin at ground.
-            // So we need ground at (2,2). Then R1 from (1,2) to (3,2)? conflict.
-            // Easier: use different rows/cols.
-
-            // Let's clear and rebuild properly.
-            components = [];
-            wires = [];
-            nextId = 1;
-
-            // Source: vertical between (1,2) and (2,2). We'll connect (2,2) to ground.
-            components.push({
-                id: 1,
-                type: 'source',
-                row: 1, col: 2,
-                value: 10,
-                pins: [{ row: 1, col: 2 }, { row: 2, col: 2 }]
-            });
-            // Ground at (2,2) to tie source bottom to ground.
-            components.push({
-                id: 2,
-                type: 'ground',
-                row: 2, col: 2,
-                value: 0,
-                pins: [{ row: 2, col: 2 }]
-            });
-            // R1: vertical between (1,4) and (2,4)
-            components.push({
-                id: 3,
-                type: 'resistor',
-                row: 1, col: 4,
-                value: 100,
-                pins: [{ row: 1, col: 4 }, { row: 2, col: 4 }]
-            });
-            // R2: vertical between (2,4) and (3,4)
-            components.push({
-                id: 4,
-                type: 'resistor',
-                row: 2, col: 4,
-                value: 200,
-                pins: [{ row: 2, col: 4 }, { row: 3, col: 4 }]
-            });
-            // Ground at (3,4) to tie R2 bottom to ground.
-            components.push({
-                id: 5,
-                type: 'ground',
-                row: 3, col: 4,
-                value: 0,
-                pins: [{ row: 3, col: 4 }]
-            });
-
-            // Wires: connect source top (1,2) to R1 top (1,4) -> node A
-            wires.push({ id: 6, from: { compId: 1, pinIdx: 0 }, to: { compId: 3, pinIdx: 0 } });
-            // Connect R1 bottom (2,4) to R2 top (2,4) -> node B (same coordinate, but different pins -> add wire)
-            wires.push({ id: 7, from: { compId: 3, pinIdx: 1 }, to: { compId: 4, pinIdx: 0 } });
-            // Connect R2 bottom (3,4) to ground (3,4) -> already ground at same coordinate, but different pins -> wire
-            wires.push({ id: 8, from: { compId: 4, pinIdx: 1 }, to: { compId: 5, pinIdx: 0 } });
-            // Source bottom (2,2) to ground (2,2) -> wire
-            wires.push({ id: 9, from: { compId: 1, pinIdx: 1 }, to: { compId: 2, pinIdx: 0 } });
-
-            // Ensure IDs are consistent: we used explicit ids, but nextId should be 10
-            nextId = 10;
-        }
-
-        // Call init
-        initExample();
+        // Call draw on start (Blank Canvas)
         draw();
 
-        // Update source/resistor values on change? We'll just read when placing.
-        // Also allow updating existing component values? Not required for simplest version.
-
-        // Expose for debugging
-        window.components = components;
     })();
 </script>
 </body>
