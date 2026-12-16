@@ -65,3 +65,5 @@ Components now get automatic names (R1, R2, V1) shown with their values. After R
 
 **Result:** ⏳ To be filled in after testing.
 The AI changed the editor to a finer grid (30 px) so pins sit exactly on grid dots, and made wires free-form: click grid points to draw orthogonal (L-shaped) wire paths that chain until Esc, right-click, clicking the same point twice, or clicking a pin. Wires that meet, cross or end on pins are connected, and junction dots are drawn. The solver was changed so every grid point on a wire is part of the same node. Delete now removes single wire segments. Circuits saved before this change can no longer be loaded.
+
+
